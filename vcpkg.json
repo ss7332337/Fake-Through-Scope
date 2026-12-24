@@ -1,14 +1,19 @@
 {
-  "name": "exampleproject",
+  "name": "fakethroughscope",
   "version-string": "1.0.0",
-  "description": "An example project built using CommonLibF4",
-  "homepage": "https://github.com/Ryan-rsm-McKenzie/CommonLibF4",
+  "description": "Single-camera pseudo-3D picture-in-picture scope F4SE plugin for Fallout 4 (OG/NG/AE)",
   "license": "MIT",
   "dependencies": [
     "boost-stl-interfaces",
-    "detours",
     "fmt",
+    "minhook",
+    "nlohmann-json",
     "rsm-mmio",
-    "spdlog"
+    {
+      "name": "spdlog",
+      "features": [
+        "wchar"
+      ]
+    }
   ]
 }

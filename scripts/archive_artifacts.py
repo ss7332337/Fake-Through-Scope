@@ -1,47 +1,56 @@
+#!/usr/bin/env python3
+"""Archive FakeThroughScope DLL, PDB, shaders, localization, and legacy-compat assets for distribution."""
+from __future__ import annotations
+
 import argparse
-import os
+from pathlib import Path
 import zipfile
 
-def make_rel_archive(a_args):
-	archive = zipfile.ZipFile("{}.zip".format(a_args.name), "w", zipfile.ZIP_DEFLATED)
-	archive.write(a_args.dll, "F4SE/Plugins/{}".format(os.path.basename(a_args.dll)))
+LEGACY_COMPAT_ASSETS = (
+    "Materials/Weapons/FTS/FTS.BGSM.BGEM",
+    "Scripts/FakeThroughScope.pex",
+    "Scripts/Source/User/FakeThroughScope.psc",
+    "Textures/FTS/Empty.dds",
+    "Textures/FTS/ReplaceDummy.dds",
+)
 
-def make_dbg_archive(a_args):
-	archive = zipfile.ZipFile("{}_pdb.zip".format(a_args.name), "w", zipfile.ZIP_DEFLATED)
-	archive.write(a_args.pdb, os.path.basename(a_args.pdb))
 
-def make_ps_cso_archive(a_args):
-	archive = zipfile.ZipFile("{}_ps_cso.zip".format(a_args.name), "w", zipfile.ZIP_DEFLATED)
-	a_args = "ScopeEffect_PS"
-	archive.write(a_args.cso, os.path.basename(a_args.cso))
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--name", type=str, required=True)
+    parser.add_argument("--dll", type=Path, required=True)
+    parser.add_argument("--pdb", type=Path, required=True)
+    parser.add_argument("--shaders", type=Path, required=False)
+    parser.add_argument("--languages", type=Path, required=False)
+    parser.add_argument(
+        "--compat-zip",
+        type=Path,
+        required=False,
+        help="Optional legacy release zip to copy whitelisted v1 compatibility assets from.",
+    )
+    args = parser.parse_args()
 
-def make_vs_cso_archive(a_args):
-	archive = zipfile.ZipFile("{}_vs_cso.zip".format(a_args.name), "w", zipfile.ZIP_DEFLATED)
-	a_args = "ScopeEffect_VS"
-	archive.write(a_args.cso, os.path.basename(a_args.cso))
+    out_dir = Path("artifacts")
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-def parse_arguments():
-	parser = argparse.ArgumentParser(description="archive build artifacts for distribution")
-	parser.add_argument("--dll", type=str, help="the full dll path", required=True)
-	parser.add_argument("--name", type=str, help="the project name", required=True)
-	parser.add_argument("--pdb", type=str, help="the full pdb path", required=True)
-	parser.add_argument("--vscso", type=str, help="the Complied Shader files", required=True)
-	parser.add_argument("--pscso", type=str, help="the Complied Shader files", required=True)
-	return parser.parse_args()
+    with zipfile.ZipFile(out_dir / f"{args.name}.zip", "w", zipfile.ZIP_DEFLATED) as rel_zip:
+        rel_zip.write(args.dll, f"F4SE/Plugins/{args.dll.name}")
+        if args.shaders and args.shaders.is_dir():
+            for cso in sorted(args.shaders.glob("*.cso")):
+                rel_zip.write(cso, f"Shaders/XiFeiLi/{cso.name}")
+        if args.languages and args.languages.is_dir():
+            for lang in sorted(args.languages.glob("*.json")):
+                rel_zip.write(lang, f"F4SE/Plugins/FTS/Languages/{lang.name}")
+        if args.compat_zip:
+            with zipfile.ZipFile(args.compat_zip, "r") as legacy_zip:
+                for member in LEGACY_COMPAT_ASSETS:
+                    rel_zip.writestr(member, legacy_zip.read(member))
 
-def main():
-	out = "artifacts"
-	try:
-		os.mkdir(out)
-	except FileExistsError:
-		pass
-	os.chdir(out)
+    with zipfile.ZipFile(out_dir / f"{args.name}_pdb.zip", "w", zipfile.ZIP_DEFLATED) as dbg_zip:
+        dbg_zip.write(args.pdb, args.pdb.name)
 
-	args = parse_arguments()
-	make_rel_archive(args)
-	make_dbg_archive(args)
-	make_vs_cso_archive(args)
-	make_ps_cso_archive(args)
+    return 0
+
 
 if __name__ == "__main__":
-	main()
+    raise SystemExit(main())

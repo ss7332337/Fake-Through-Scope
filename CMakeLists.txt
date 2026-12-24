@@ -1,267 +1,229 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.22)
 
-# ---- Options ----
-
-option(COPY_BUILD "Copy the build output to the Fallout 4 directory." ON)
-
-# ---- Cache build vars ----
+option(COPY_BUILD "Deploy build outputs after a successful build." OFF)
+option(FTS_LOW_MEMORY_BUILD "Bound concurrent MSVC compiler processes to prevent PCH memory spikes." ON)
+set(FTS_MAX_COMPILER_PROCESSES "4" CACHE STRING "Maximum concurrent MSVC compiler processes when FTS_LOW_MEMORY_BUILD=ON")
 
 macro(set_from_environment VARIABLE)
-	if (NOT DEFINED ${VARIABLE} AND DEFINED ENV{${VARIABLE}})
+	if(NOT DEFINED ${VARIABLE} AND DEFINED ENV{${VARIABLE}})
 		set(${VARIABLE} $ENV{${VARIABLE}})
-	endif ()
+	endif()
 endmacro()
 
 set_from_environment(Fallout4Path)
 set_from_environment(VCPKG_ROOT)
+set_from_environment(FTS_MOD_DEPLOY_ROOTS)
 
+set(
+	FTS_MOD_DEPLOY_ROOTS
+	"${FTS_MOD_DEPLOY_ROOTS}"
+	CACHE STRING
+	"Semicolon-separated mod roots containing F4SE/Plugins and Shaders/XiFeiLi."
+)
 
-if (DEFINED VCPKG_ROOT)
+if(DEFINED VCPKG_ROOT)
 	set(CMAKE_TOOLCHAIN_FILE "${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake" CACHE STRING "")
 	set(VCPKG_TARGET_TRIPLET "x64-windows-static-md" CACHE STRING "")
-else ()
-	message(
-		WARNING
-		"Variable VCPKG_ROOT is not set. Continuing without vcpkg."
-	)
-endif ()
+else()
+	message(WARNING "Variable VCPKG_ROOT is not set. Continuing without vcpkg.")
+endif()
 
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "")
 set(Boost_USE_STATIC_RUNTIME OFF CACHE BOOL "")
+set(Boost_USE_STATIC_LIBS ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL" CACHE STRING "")
-
-# ---- Project ----
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DEBUG OFF)
 
 project(
 	FakeThroughScope
-	VERSION 0.10.3
+	VERSION 1.0.0
 	LANGUAGES CXX
 )
 
+if(PROJECT_SOURCE_DIR STREQUAL PROJECT_BINARY_DIR)
+	message(FATAL_ERROR "In-source builds are not allowed. Configure into build/ using CMakePresets.json.")
+endif()
+
+function(fts_limit_msvc_codegen_parallelism TARGET_NAME)
+	if(NOT MSVC OR NOT FTS_LOW_MEMORY_BUILD OR NOT TARGET "${TARGET_NAME}")
+		return()
+	endif()
+	set_property(TARGET "${TARGET_NAME}" APPEND PROPERTY COMPILE_OPTIONS /MP)
+	set_property(TARGET "${TARGET_NAME}" PROPERTY VS_GLOBAL_CL_MPCount "${FTS_MAX_COMPILER_PROCESSES}")
+	set_property(TARGET "${TARGET_NAME}" PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+endfunction()
+
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+	add_compile_definitions(_AMD64_ _WIN64)
+endif()
+
+if(MSVC)
+	add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+	file(TO_NATIVE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/" FTS_SOURCE_DIR_NATIVE)
+	add_compile_options("$<$<CONFIG:RELEASE>:/d1trimfile:${FTS_SOURCE_DIR_NATIVE}>")
+endif()
+
+include(cmake/FoundationTargets.cmake)
+fts_add_foundation_targets(REPOSITORY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 
 find_package(spdlog REQUIRED CONFIG)
-find_package(imgui REQUIRED CONFIG)
 find_package(nlohmann_json REQUIRED CONFIG)
+find_package(minhook REQUIRED CONFIG)
 
 configure_file(
-	${CMAKE_CURRENT_SOURCE_DIR}/cmake/Version.h.in
-	${CMAKE_CURRENT_BINARY_DIR}/include/Version.h
+	"${CMAKE_CURRENT_SOURCE_DIR}/cmake/Version.h.in"
+	"${CMAKE_CURRENT_BINARY_DIR}/include/Version.h"
+	@ONLY
+)
+configure_file(
+	"${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.rc.in"
+	"${CMAKE_CURRENT_BINARY_DIR}/version.rc"
 	@ONLY
 )
 
-configure_file(
-	${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.rc.in
-	${CMAKE_CURRENT_BINARY_DIR}/version.rc
-	@ONLY
-)
+if(NOT TARGET CommonLibF4)
+	include(cmake/CommonLibF4AIO.cmake)
+endif()
 
-
-# ---- Include guards ----
-
-if (PROJECT_SOURCE_DIR STREQUAL PROJECT_BINARY_DIR)
-	message(
-		FATAL_ERROR
-		"In-source builds not allowed. Please make a new directory (called a build directory) and run CMake from there."
-	)
-endif ()
-
-# ---- Globals ----
-
-if (MSVC)
-	if (NOT ${CMAKE_GENERATOR} STREQUAL "Ninja")
-		add_compile_options(
-			/MP	# Build with Multiple Processes
-		)
-	endif ()
-endif ()
-
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DEBUG OFF)
-
-set(Boost_USE_STATIC_LIBS ON)
-
-# ---- Dependencies ----
-
-if (NOT TARGET CommonLibF4)
-	add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../CommonLibF4" CommonLibF4)
-endif ()
-
-# ---- Add source files ----
-
+include(cmake/ImGuiTarget.cmake)
+include(cmake/GenerateEmbeddedShaders.cmake)
+fts_generate_embedded_shaders("${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/include/EmbeddedShaders.h")
 include(cmake/sourcelist.cmake)
 
-
-source_group(
-	TREE ${CMAKE_CURRENT_BINARY_DIR}
-	FILES ${CMAKE_CURRENT_BINARY_DIR}/include/Version.h
-)
-
-# ---- Create DLL ----
-file(GLOB HLSL_FILES src/HLSL/*.hlsl)
-#file(GLOB_RECURSE SOURCESFSR include/FSR_SDK/*.h include/FSR_SDK/*.cpp include/FSR_SDK/*.hlsl)
+set(FTS_SHADER_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+file(MAKE_DIRECTORY "${FTS_SHADER_BUILD_DIR}")
 
 add_library(
 	${PROJECT_NAME}
 	SHARED
-	${HLSL_FILES}
 	${SOURCES}
-	${SOURCESFSR}
-	${CMAKE_CURRENT_BINARY_DIR}/version.rc
+	"${CMAKE_CURRENT_BINARY_DIR}/version.rc"
 	.clang-format
 )
 
-#foreach(HLSL_FILE ${HLSL_FILES})
-# set_source_files_properties(${HLSL_FILE} PROPERTIES VS_SHADER_OBJECT_FILE_NAME "G:\\0p\\Steam\\steamapps\\common\\Fallout 4\\Data\\Shaders\\XiFeiLi\\%(Filename).cso" VS_SHADER_MODEL 5.0 VS_SHADER_ENTRYPOINT main)
-#endforeach()
+fts_limit_msvc_codegen_parallelism(${PROJECT_NAME})
 
-macro(set_hlsl_properties HLSL_FILE SHADER_TYPE)
-  set_source_files_properties(${HLSL_FILE} 
-  PROPERTIES VS_SHADER_OBJECT_FILE_NAME 
-  "G:/Games/FO4_SO/mods/Fake Through Scope testing fts/Shaders/XiFeiLi/%(Filename).cso" 
-  VS_SHADER_TYPE ${SHADER_TYPE} VS_SHADER_MODEL 5.0 VS_SHADER_ENTRYPOINT main)
+macro(fts_set_hlsl_properties HLSL_FILE SHADER_TYPE)
+	set_source_files_properties(
+		${HLSL_FILE}
+		PROPERTIES
+			VS_SHADER_OBJECT_FILE_NAME "${FTS_SHADER_BUILD_DIR}/$(Configuration)/%(Filename).cso"
+			VS_SHADER_TYPE ${SHADER_TYPE}
+			VS_SHADER_MODEL 5.0
+			VS_SHADER_ENTRYPOINT main
+	)
 endmacro()
 
+fts_set_hlsl_properties(src/HLSL/ScopeLens_VS.hlsl Vertex)
+fts_set_hlsl_properties(src/HLSL/ScopeLens_PS.hlsl Pixel)
+fts_set_hlsl_properties(src/HLSL/ScopeCarrier_PS.hlsl Pixel)
+fts_set_hlsl_properties(src/HLSL/ScopeCarrierUV_PS.hlsl Pixel)
+fts_set_hlsl_properties(src/HLSL/ScopeFullscreen_VS.hlsl Vertex)
+fts_set_hlsl_properties(src/HLSL/ScopeTemporal_PS.hlsl Pixel)
+fts_set_hlsl_properties(src/HLSL/ScopeReconstruct_PS.hlsl Pixel)
+fts_set_hlsl_properties(src/HLSL/ScopeLegacy_PS.hlsl Pixel)
 
-set_hlsl_properties(src/HLSL/ScopeEffect_VS.hlsl Vertex)
-set_hlsl_properties(src/HLSL/ScopeEffect_VS_Output.hlsl Vertex)
-set_hlsl_properties(src/HLSL/ScopeEffect_VS_Legacy.hlsl Vertex)
+# Exclude .hlsli headers from HLSL standalone compilation in MSBuild
+set_source_files_properties(src/HLSL/ScopeCommon.hlsli PROPERTIES HEADER_FILE_ONLY TRUE)
 
-set_hlsl_properties(src/HLSL/ScopeEffect_PS.hlsl Pixel)
-set_hlsl_properties(src/HLSL/ScopeEffect_PS_Output.hlsl Pixel)
-set_hlsl_properties(src/HLSL/ScopeEffect_PS_Legacy.hlsl Pixel)
-set_hlsl_properties(src/HLSL/ScopeEffect_PS_Output_Legacy.hlsl Pixel)
-
+target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_23)
 
 target_compile_definitions(
 	${PROJECT_NAME}
 	PRIVATE
 		_UNICODE
-)
-
-target_compile_features(
-	${PROJECT_NAME}
-	PRIVATE
-		cxx_std_20
+		UNICODE
+		NOMINMAX
+		WIN32_LEAN_AND_MEAN
 )
 
 target_include_directories(
 	${PROJECT_NAME}
 	PRIVATE
-		#E:/CInclude
-		${CMAKE_CURRENT_BINARY_DIR}/include
-		${CMAKE_CURRENT_SOURCE_DIR}/src
-		${CMAKE_CURRENT_SOURCE_DIR}/include
-		${IMGUI_INCLUDE_DIRS}
-
+		"${CMAKE_CURRENT_BINARY_DIR}/include"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
-
-find_package(minhook CONFIG REQUIRED)
 
 target_link_libraries(
 	${PROJECT_NAME}
 	PRIVATE
-		#DirectX-Headers
-		minhook::minhook
+		FakeThroughScope::Foundation
+		FakeThroughScope::ImGui
 		CommonLibF4::CommonLibF4
-		spdlog::spdlog
-		imgui::imgui
-		#imgui::impl_dx11
-		#ImGui189::ImGui189
-		#bsa::bsa
-		# ${CMAKE_CURRENT_SOURCE_DIR}/lib/ffx_backend_dx12_x64.lib
-		# ${CMAKE_CURRENT_SOURCE_DIR}/lib/ffx_fsr2_x64.lib
-		# ${CMAKE_CURRENT_SOURCE_DIR}/lib/detours.X64/detours.lib
-		#FidelityFX-SDK
+		minhook::minhook
+		nlohmann_json::nlohmann_json
+		spdlog::spdlog_header_only
+		d3d11
+		dxgi
+		d3dcompiler
+		imm32
+		shlwapi
 )
 
-link_directories(${CMAKE_CURRENT_SOURCE_DIR}/lib)
+target_precompile_headers(${PROJECT_NAME} PRIVATE src/PCH.h)
 
-
-link_libraries(capstone)
-
-
-target_precompile_headers(
-	${PROJECT_NAME}
-	PRIVATE
-		src/PCH.h
-)
-
-if (MSVC)
+if(MSVC)
 	target_compile_options(
 		${PROJECT_NAME}
 		PRIVATE
-			/sdl	# Enable Additional Security Checks
-			#/utf-8	# Set Source and Executable character sets to UTF-8
-			/Zi	# Debug Information Format
-
-			/permissive-	# Standards conformance
-			/Zc:preprocessor	# Enable preprocessor conformance mode
-
-			/W4	# Warning level
-			/WX-# Warning level (warnings are errors)
-
-			"$<$<CONFIG:DEBUG>:>"
-			"$<$<CONFIG:RELEASE>:/Zc:inline;/JMC-;/Ob3>"
+			/sdl
+			/utf-8
+			/Zi
+			/permissive-
+			/Zc:preprocessor
+			/bigobj
+			/W4
+			/WX-
+			"$<$<CONFIG:RELEASE>:/O2;/Zc:inline;/JMC-;/Ob2>"
 	)
-
 	target_link_options(
 		${PROJECT_NAME}
 		PRIVATE
-			#/WX-# Treat Linker Warnings as Errors
 			"$<$<CONFIG:DEBUG>:/INCREMENTAL;/OPT:NOREF;/OPT:NOICF>"
-			"$<$<CONFIG:RELEASE>:/INCREMENTAL:NO;/OPT:REF;/OPT:ICF;/DEBUG:FULL>"
+			"$<$<CONFIG:RELEASE>:/INCREMENTAL:NO;/OPT:REF;/OPT:ICF;/DEBUG:FULL;/PDBALTPATH:$<TARGET_PDB_FILE_NAME:${PROJECT_NAME}>>"
 	)
-endif ()
+endif()
 
-# ---- File copying ----
+# ---- Optional Build Deployment ----
+if(COPY_BUILD)
+	set(FTS_DEPLOY_DATA_ROOTS "")
+	if(DEFINED Fallout4Path AND NOT "${Fallout4Path}" STREQUAL "")
+		file(TO_CMAKE_PATH "${Fallout4Path}/Data" FTS_GAME_DATA_ROOT)
+		list(APPEND FTS_DEPLOY_DATA_ROOTS "${FTS_GAME_DATA_ROOT}")
+	endif()
 
-set(SCOPEEFFECT "ScopeEffect")
-#if (DEFINED Fallout4Path)
-if(true)
-	add_custom_command(
-		TARGET ${PROJECT_NAME}
-		POST_BUILD
-		#COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${PROJECT_NAME}> "G:/Modding/MO2/mods/FTS/F4SE/Plugins/"
-		#COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_PDB_FILE:${PROJECT_NAME}> "G:/Modding/MO2/mods/FTS/F4SE/Plugins/"
-		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${PROJECT_NAME}> "${Fallout4Path}/Data/F4SE/Plugins/"
-		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_PDB_FILE:${PROJECT_NAME}> "${Fallout4Path}/Data/F4SE/Plugins/"
-		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:${PROJECT_NAME}> "G:/Games/FO4_SO/mods/Fake Through Scope testing fts/F4SE/Plugins/"
-		COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_PDB_FILE:${PROJECT_NAME}> "G:/Games/FO4_SO/mods/Fake Through Scope testing fts/F4SE/Plugins/"
-	)
-else ()
-	message(
-		WARNING
-		"Variable Fallout4Path is not defined. Skipping post-build copy command."
-	)
-endif ()
+	foreach(FTS_MOD_ROOT IN LISTS FTS_MOD_DEPLOY_ROOTS)
+		if(NOT "${FTS_MOD_ROOT}" STREQUAL "")
+			if(NOT IS_ABSOLUTE "${FTS_MOD_ROOT}")
+				message(FATAL_ERROR "FTS_MOD_DEPLOY_ROOTS entry must be absolute: ${FTS_MOD_ROOT}")
+			endif()
+			file(TO_CMAKE_PATH "${FTS_MOD_ROOT}" FTS_NORMALIZED_MOD_ROOT)
+			list(APPEND FTS_DEPLOY_DATA_ROOTS "${FTS_NORMALIZED_MOD_ROOT}")
+		endif()
+	endforeach()
 
+	list(REMOVE_DUPLICATES FTS_DEPLOY_DATA_ROOTS)
+	if(NOT FTS_DEPLOY_DATA_ROOTS)
+		message(WARNING "COPY_BUILD is ON, but neither Fallout4Path nor FTS_MOD_DEPLOY_ROOTS is set.")
+	endif()
 
-# ---- Build artifacts ----
-
-set(SCRIPT "scripts/archive_artifacts.py")
-
-
-add_custom_target(
-	create_artifact
-	COMMAND
-		"${CMAKE_CURRENT_SOURCE_DIR}/${SCRIPT}"
-		"--name=\"${PROJECT_NAME}\""
-		"--dll=\"$<TARGET_FILE:${PROJECT_NAME}>\""
-		"--pdb=\"$<TARGET_PDB_FILE:${PROJECT_NAME}>\""
-	WORKING_DIRECTORY
-		${CMAKE_CURRENT_BINARY_DIR}
-	SOURCES
-		${SCRIPT}
-)
-
-add_dependencies(
-	create_artifact
-	${PROJECT_NAME}
-)
-
-source_group(
-	TREE ${CMAKE_CURRENT_SOURCE_DIR}
-	FILES ${SCRIPT}
-)
-
-
-
+	foreach(FTS_DATA_ROOT IN LISTS FTS_DEPLOY_DATA_ROOTS)
+		set(FTS_PLUGIN_DEPLOY_DIR "${FTS_DATA_ROOT}/F4SE/Plugins")
+		set(FTS_SHADER_DEPLOY_DIR "${FTS_DATA_ROOT}/Shaders/XiFeiLi")
+		add_custom_command(
+			TARGET ${PROJECT_NAME}
+			POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${FTS_PLUGIN_DEPLOY_DIR}"
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${FTS_PLUGIN_DEPLOY_DIR}/FTS/Languages"
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${FTS_PLUGIN_DEPLOY_DIR}/FTS/Fonts"
+			COMMAND ${CMAKE_COMMAND} -E make_directory "${FTS_SHADER_DEPLOY_DIR}"
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:${PROJECT_NAME}>" "${FTS_PLUGIN_DEPLOY_DIR}/"
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_PDB_FILE:${PROJECT_NAME}>" "${FTS_PLUGIN_DEPLOY_DIR}/"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${FTS_SHADER_BUILD_DIR}/$<CONFIG>" "${FTS_SHADER_DEPLOY_DIR}"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Languages" "${FTS_PLUGIN_DEPLOY_DIR}/FTS/Languages"
+			COMMENT "Deploying FakeThroughScope to ${FTS_DATA_ROOT}"
+			VERBATIM
+		)
+	endforeach()
+endif()

@@ -1,0 +1,15 @@
+{
+  "commonlibf4_aio": {
+    "repository": "https://github.com/Dear-Modding-FO4/CommonLibF4.git",
+    "commit": "116e3162082e0d07be92cbb45161d53b8c92669c",
+    "submodules": {
+      "lib/commonlib-shared": "5408d22adf937cc00e0ccd4bdeef66021172884d",
+      "lib/dearmoddingui-api": "acabd633c9d3b9c774247c635b6fe2a22f9807ea"
+    }
+  },
+  "imgui": {
+    "repository": "https://github.com/ocornut/imgui.git",
+    "branch": "docking",
+    "commit": "59cd7cafc206d694cc0564d440778af9940ab4be"
+  }
+}
